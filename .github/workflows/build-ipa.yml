@@ -1,0 +1,27 @@
+name: Build unsigned IPA
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+      - name: Generate project
+        working-directory: ClaudeVision/ios
+        run: xcodegen generate
+      - name: Build
+        working-directory: ClaudeVision/ios
+        run: |
+          xcodebuild -project ClaudeVision.xcodeproj -scheme ClaudeVision -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R ClaudeVision/ios/build/Build/Products/Release-iphoneos/ClaudeVision.app Payload/
+          zip -qry VisionClaude.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VisionClaude-ipa
+          path: VisionClaude.ipa
