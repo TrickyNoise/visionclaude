@@ -133,7 +133,25 @@ class SpeechManager: NSObject, ObservableObject {
     @Published var isSpeaking: Bool = false
 
     // STT
-    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-ES"))
+    private let speechRecognizer: SFSpeechRecognizer? = SpeechManager.makeRecognizer()
+
+    /// Prefer Argentine / Latin American Spanish when the device supports it, else Spain.
+    static func makeRecognizer() -> SFSpeechRecognizer? {
+        let supported = Set(SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") })
+        for id in ["es-AR", "es-419", "es-US", "es-MX", "es-ES"] where supported.contains(id) {
+            print("[Speech] Using recognizer locale \(id)")
+            return SFSpeechRecognizer(locale: Locale(identifier: id))
+        }
+        return SFSpeechRecognizer(locale: Locale(identifier: "es-ES"))
+    }
+
+    /// Words the user says often, so the recognizer prefers them.
+    static let customVocabulary: [String] = [
+        "Claude", "Claude, escucha", "chequeá", "chequear", "fijate", "decime", "commit", "push", "deploy",
+        "Vitácora", "Vitácora Familiar", "Higgsfield", "Tricky Noise", "TikTok", "skill", "skills",
+        "UGC", "Superpowers", "Remotion", "ElevenLabs", "Claude Code", "prompt", "GitHub", "Instagram",
+        "reels", "Bookmundo", "Sendrop", "TIZA", "AUTOMASON", "Kling", "Seedance", "Sideloadly", "VisionClaude"
+    ]
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private let audioEngine = AVAudioEngine()
@@ -340,8 +358,13 @@ class SpeechManager: NSObject, ObservableObject {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.addsPunctuation = !wake
-        if speechRecognizer?.supportsOnDeviceRecognition == true {
+        request.contextualStrings = SpeechManager.customVocabulary
+        // Wake listening runs all the time: keep it on-device. Commands use Apple's server model (more accurate).
+        if wake, speechRecognizer?.supportsOnDeviceRecognition == true {
             request.requiresOnDeviceRecognition = true
+        } else {
+            request.requiresOnDeviceRecognition = false
+            request.taskHint = .dictation
         }
         recognitionRequest = request
         let generation = recognitionGeneration
