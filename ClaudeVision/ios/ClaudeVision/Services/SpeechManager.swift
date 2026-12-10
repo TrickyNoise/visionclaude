@@ -84,6 +84,7 @@ class ElevenLabsTTSClient {
 
 class AudioDataPlayer: NSObject, AVAudioPlayerDelegate {
     static let shared = AudioDataPlayer()
+    static var keepRecordingSession = false
     private var player: AVAudioPlayer?
     private var completion: (() -> Void)?
 
@@ -92,7 +93,10 @@ class AudioDataPlayer: NSObject, AVAudioPlayerDelegate {
 
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+            // Hands-free mode keeps the mic session alive so iOS doesn't suspend the app
+            if !(AudioDataPlayer.keepRecordingSession && session.category == .playAndRecord) {
+                try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+            }
             try session.setActive(true)
 
             player = try AVAudioPlayer(data: data)
@@ -147,6 +151,18 @@ class SpeechManager: NSObject, ObservableObject {
     var onSpeechPause: ((String) -> Void)?
     var onSpeechFinished: (() -> Void)?
 
+    // Hands-free wake phrase ("Claude, escucha")
+    var wakeWordEnabled: Bool = false {
+        didSet { AudioDataPlayer.keepRecordingSession = wakeWordEnabled }
+    }
+    var onWakeWord: (() -> Void)?
+    private(set) var isWakeMode = false
+    private var wakeRestartTimer: Timer?
+    private var noSpeechTimer: Timer?
+    private var engineRunning = false
+    private var recognitionGeneration = 0
+    private var engineObserverAdded = false
+
     override init() {
         super.init()
         appleSynthesizer.delegate = self
@@ -189,33 +205,109 @@ class SpeechManager: NSObject, ObservableObject {
         // Stop any current speech first, then wait for audio session to settle
         if isSpeaking {
             stopSpeaking()
-            // Give audio session time to transition before reconfiguring
             Thread.sleep(forTimeInterval: 0.15)
         }
-        stopListening()
+        endRecognition()
+        try ensureEngine()
+        isWakeMode = false
+        wakeRestartTimer?.invalidate()
+        beginRecognition(wake: false)
+        isListening = true
+        transcribedText = ""
 
-        // Reconfigure audio session for recording
-        try? AudioSessionManager.shared.configureForVoiceChat()
+        // If nothing is said, give up and go back to waiting for the wake phrase
+        noSpeechTimer?.invalidate()
+        noSpeechTimer = Timer.scheduledTimer(withTimeInterval: 8.0, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isListening,
+                      self.transcribedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                self.stopListening()
+            }
+        }
+    }
 
-        // Reset audio engine to pick up current route (iPhone mic vs Bluetooth)
-        audioEngine.reset()
+    /// Ends the current command. In hands-free mode the mic keeps running, waiting for the wake phrase.
+    func stopListening() {
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+        noSpeechTimer?.invalidate()
+        noSpeechTimer = nil
+        endRecognition()
+        isListening = false
+        if wakeWordEnabled {
+            startWakeListening()
+        } else {
+            stopEngine()
+        }
+    }
 
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        request.addsPunctuation = true
+    /// Fully stops the mic (disconnect, interruptions, hands-free turned off).
+    func stopAll() {
+        silenceTimer?.invalidate()
+        noSpeechTimer?.invalidate()
+        wakeRestartTimer?.invalidate()
+        isWakeMode = false
+        endRecognition()
+        isListening = false
+        stopEngine()
+    }
 
-        if speechRecognizer?.supportsOnDeviceRecognition == true {
-            request.requiresOnDeviceRecognition = true
+    func startWakeListening() {
+        guard wakeWordEnabled else { return }
+        endRecognition()
+        do {
+            try ensureEngine()
+        } catch {
+            print("[Speech] Wake: mic not ready (\(error.localizedDescription)) — retrying")
+            wakeRestartTimer?.invalidate()
+            wakeRestartTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: false) { [weak self] _ in
+                Task { @MainActor in self?.startWakeListening() }
+            }
+            return
+        }
+        isWakeMode = true
+        beginRecognition(wake: true)
+        // Apple speech tasks are time-limited: restart regularly
+        wakeRestartTimer?.invalidate()
+        wakeRestartTimer = Timer.scheduledTimer(withTimeInterval: 50.0, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isWakeMode else { return }
+                self.startWakeListening()
+            }
+        }
+        print("[Speech] Waiting for wake phrase")
+    }
+
+    static func containsWakePhrase(_ text: String) -> Bool {
+        let t = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es")).lowercased()
+        guard t.contains("escuch") else { return false }
+        let names = ["claude", "claud", "cloud", "clod", "clau", "klod", "glod"]
+        return names.contains { t.contains($0) }
+    }
+
+    private func ensureEngine() throws {
+        if engineRunning && audioEngine.isRunning { return }
+
+        if !engineObserverAdded {
+            engineObserverAdded = true
+            NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    print("[Speech] Audio route changed — restarting mic")
+                    self.engineRunning = false
+                    if self.isWakeMode { self.startWakeListening() }
+                }
+            }
         }
 
-        recognitionRequest = request
+        try? AudioSessionManager.shared.configureForVoiceChat()
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        audioEngine.reset()
 
         let inputNode = audioEngine.inputNode
-        // Use the node's ACTUAL output format — this adapts to whatever
-        // audio route is active (iPhone mic = 48kHz, Bluetooth HFP = 16kHz)
+        // Use the node's ACTUAL output format (iPhone mic = 48kHz, Bluetooth HFP = 16kHz)
         let recordingFormat = inputNode.outputFormat(forBus: 0)
-
-        // Guard against zero-channel format (happens during route transitions)
         guard recordingFormat.channelCount > 0, recordingFormat.sampleRate > 0 else {
             throw NSError(domain: "SpeechManager", code: -1,
                          userInfo: [NSLocalizedDescriptionKey: "Audio input not ready — try again"])
@@ -227,33 +319,62 @@ class SpeechManager: NSObject, ObservableObject {
 
         audioEngine.prepare()
         try audioEngine.start()
-
-        recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
-            Task { @MainActor in
-                guard let self else { return }
-                if let result {
-                    self.transcribedText = result.bestTranscription.formattedString
-                    self.resetSilenceTimer()
-                    if result.isFinal { self.handleFinalResult() }
-                }
-                if error != nil { self.stopListening() }
-            }
-        }
-
-        isListening = true
-        transcribedText = ""
+        engineRunning = true
     }
 
-    func stopListening() {
-        silenceTimer?.invalidate()
-        silenceTimer = nil
+    private func stopEngine() {
         audioEngine.stop()
         audioEngine.inputNode.removeTap(onBus: 0)
+        engineRunning = false
+    }
+
+    private func endRecognition() {
+        recognitionGeneration += 1
         recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
-        isListening = false
+    }
+
+    private func beginRecognition(wake: Bool) {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.addsPunctuation = !wake
+        if speechRecognizer?.supportsOnDeviceRecognition == true {
+            request.requiresOnDeviceRecognition = true
+        }
+        recognitionRequest = request
+        let generation = recognitionGeneration
+
+        recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
+            Task { @MainActor in
+                guard let self, generation == self.recognitionGeneration else { return }
+                if wake {
+                    if let result, SpeechManager.containsWakePhrase(result.bestTranscription.formattedString) {
+                        print("[Speech] Wake phrase detected")
+                        self.endRecognition()
+                        self.isWakeMode = false
+                        self.wakeRestartTimer?.invalidate()
+                        self.onWakeWord?()
+                        return
+                    }
+                    if error != nil || result?.isFinal == true {
+                        // Task ended on its own — keep waiting
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                            guard let self, self.isWakeMode, generation == self.recognitionGeneration else { return }
+                            self.startWakeListening()
+                        }
+                    }
+                } else {
+                    if let result {
+                        self.transcribedText = result.bestTranscription.formattedString
+                        self.resetSilenceTimer()
+                        if result.isFinal { self.handleFinalResult() }
+                    }
+                    if error != nil, self.isListening { self.stopListening() }
+                }
+            }
+        }
     }
 
     private func resetSilenceTimer() {
