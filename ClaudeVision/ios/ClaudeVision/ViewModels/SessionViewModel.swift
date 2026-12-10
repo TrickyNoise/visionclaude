@@ -326,6 +326,19 @@ class SessionViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // After Meta AI, a call or Siri used the mic, go back to waiting for "Claude, escucha"
+        NotificationCenter.default.publisher(for: .audioInterruptionEnded)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.speechManager.wakeWordEnabled, !self.speechManager.isListening else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    guard let self, self.isConnected, !self.speechManager.isListening else { return }
+                    self.state = .idle
+                    self.speechManager.startWakeListening()
+                }
+            }
+            .store(in: &cancellables)
+
         // Hands-free: "Claude, escucha" starts a command without touching the phone
         speechManager.wakeWordEnabled = SessionViewModel.handsFreeEnabled
         speechManager.onWakeWord = { [weak self] in
