@@ -522,9 +522,20 @@ struct SettingsView: View {
                         settingIcon("person.wave.2.fill", color: .cyan)
                         Text("Voice")
                         Spacer()
-                        Text(selectedVoice.name)
+                        Text(ElevenLabsVoice.allVoices.contains { $0.id == config.elevenLabsVoiceId } ? selectedVoice.name : "Custom")
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                // Any ElevenLabs voice by ID (Voice Library, cloned voices)
+                HStack(spacing: 14) {
+                    settingIcon("waveform", color: .cyan)
+                    Text("Voice ID")
+                    Spacer()
+                    TextField("paste voice ID", text: $config.elevenLabsVoiceId)
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                 }
                 .onChange(of: config.elevenLabsVoiceId) { _, newValue in
                     let voice = ElevenLabsVoice.voice(for: newValue)
