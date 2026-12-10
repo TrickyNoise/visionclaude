@@ -26,7 +26,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     private var config: ClaudeConfig
     private var conversationId: String?
     private var reconnectAttempts = 0
-    private let maxReconnectAttempts = 5
+    private let maxReconnectAttempts = 1000
     private var isManualDisconnect = false
     private var pingTimer: Timer?
 
