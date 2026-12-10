@@ -9,6 +9,7 @@ struct SettingsView: View {
     @ObservedObject var modeManager: ModeManager
     let onConnect: () -> Void
     let onConnectGlasses: () -> Void
+    @AppStorage("handsFreeEnabled") private var handsFreeEnabled = true
     @Environment(\.dismiss) private var dismiss
     @State private var testResult: String?
     @State private var isTesting = false
@@ -465,6 +466,19 @@ struct SettingsView: View {
                 Slider(value: $config.speechPauseThreshold, in: 0.5...3.0, step: 0.5)
                     .tint(accentColor)
             }
+
+            Toggle(isOn: $handsFreeEnabled) {
+                HStack(spacing: 14) {
+                    settingIcon("ear.fill", color: .green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Manos libres")
+                        Text("Decí \"Claude, escucha\" para hablarle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .tint(accentColor)
 
             HStack(spacing: 14) {
                 settingIcon("speaker.wave.3.fill", color: .green)
