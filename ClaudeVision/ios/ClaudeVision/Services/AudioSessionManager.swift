@@ -132,13 +132,9 @@ class AudioSessionManager {
         case .began:
             NotificationCenter.default.post(name: .audioInterruptionBegan, object: nil)
         case .ended:
-            if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt {
-                let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-                if options.contains(.shouldResume) {
-                    try? configureForVoiceChat()
-                    NotificationCenter.default.post(name: .audioInterruptionEnded, object: nil)
-                }
-            }
+            // Always try to get the mic back (Meta AI, calls, Siri...) so hands-free keeps working
+            try? configureForVoiceChat()
+            NotificationCenter.default.post(name: .audioInterruptionEnded, object: nil)
         @unknown default:
             break
         }
