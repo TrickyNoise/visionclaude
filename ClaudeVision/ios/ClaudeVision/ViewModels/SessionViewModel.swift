@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import UIKit
+import AudioToolbox
 
 enum SessionState: String {
     case disconnected = "Disconnected"
@@ -126,6 +127,9 @@ class SessionViewModel: ObservableObject {
                     self.errorMessage = nil
                     try? AudioSessionManager.shared.configureForVoiceChat()
                     self.startActiveFrameSource()
+                    if self.speechManager.wakeWordEnabled && !self.speechManager.isListening {
+                        self.speechManager.startWakeListening()
+                    }
                 }
             }
         }
@@ -206,7 +210,7 @@ class SessionViewModel: ObservableObject {
     }
 
     func disconnect() {
-        speechManager.stopListening()
+        speechManager.stopAll()
         speechManager.stopSpeaking()
         cameraManager.stop()
         rayBanManager.stop()
@@ -284,6 +288,10 @@ class SessionViewModel: ObservableObject {
         }
     }
 
+    nonisolated static var handsFreeEnabled: Bool {
+        UserDefaults.standard.object(forKey: "handsFreeEnabled") as? Bool ?? true
+    }
+
     func startListening() {
         if speechManager.isSpeaking {
             speechManager.stopSpeaking()
@@ -312,9 +320,42 @@ class SessionViewModel: ObservableObject {
 
         NotificationCenter.default.publisher(for: .audioInterruptionBegan)
             .sink { [weak self] _ in
-                self?.speechManager.stopListening()
+                self?.speechManager.stopAll()
                 self?.speechManager.stopSpeaking()
                 self?.state = .idle
+            }
+            .store(in: &cancellables)
+
+        // Hands-free: "Claude, escucha" starts a command without touching the phone
+        speechManager.wakeWordEnabled = SessionViewModel.handsFreeEnabled
+        speechManager.onWakeWord = { [weak self] in
+            guard let self, self.isConnected else { return }
+            AudioServicesPlaySystemSound(1113)
+            self.startListening()
+        }
+
+        // When listening ends without a message, go back to idle
+        speechManager.$isListening
+            .receive(on: RunLoop.main)
+            .sink { [weak self] listening in
+                guard let self, !listening, self.state == .listening else { return }
+                self.state = self.isConnected ? .idle : .disconnected
+            }
+            .store(in: &cancellables)
+
+        // React to the hands-free switch in Settings
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let enabled = SessionViewModel.handsFreeEnabled
+                guard enabled != self.speechManager.wakeWordEnabled else { return }
+                self.speechManager.wakeWordEnabled = enabled
+                if enabled {
+                    if self.isConnected && !self.speechManager.isListening { self.speechManager.startWakeListening() }
+                } else if !self.speechManager.isListening {
+                    self.speechManager.stopAll()
+                }
             }
             .store(in: &cancellables)
     }
