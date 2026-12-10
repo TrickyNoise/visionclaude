@@ -2,7 +2,7 @@ name: Build unsigned IPA
 on: workflow_dispatch
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - name: Tools
@@ -25,3 +25,4 @@ jobs:
         with:
           name: VisionClaude-ipa
           path: VisionClaude.ipa
+
