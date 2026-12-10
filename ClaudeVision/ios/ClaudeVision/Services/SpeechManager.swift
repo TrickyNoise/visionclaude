@@ -232,6 +232,8 @@ class SpeechManager: NSObject, ObservableObject {
         beginRecognition(wake: false)
         isListening = true
         transcribedText = ""
+        committedText = ""
+        lastPartial = ""
 
         // If nothing is said, give up and go back to waiting for the wake phrase
         noSpeechTimer?.invalidate()
@@ -389,15 +391,49 @@ class SpeechManager: NSObject, ObservableObject {
                         }
                     }
                 } else {
+                    // Long speech: Apple may end or reset the transcription mid-sentence.
+                    // Keep what was said so far and continue; only the silence timer sends the message.
                     if let result {
-                        self.transcribedText = result.bestTranscription.formattedString
+                        let current = result.bestTranscription.formattedString
+                        if !self.lastPartial.isEmpty, current.count < self.lastPartial.count / 2,
+                           !self.lastPartial.hasPrefix(current) {
+                            self.committedText = SpeechManager.join(self.committedText, self.lastPartial)
+                        }
+                        self.lastPartial = current
+                        self.transcribedText = SpeechManager.join(self.committedText, current)
                         self.resetSilenceTimer()
-                        if result.isFinal { self.handleFinalResult() }
+                        if result.isFinal { self.continueCommand() }
+                    } else if error != nil, self.isListening {
+                        if self.transcribedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            self.stopListening()
+                        } else {
+                            self.continueCommand()
+                        }
                     }
-                    if error != nil, self.isListening { self.stopListening() }
                 }
             }
         }
+    }
+
+    /// Text already transcribed in earlier segments of the current command.
+    private var committedText = ""
+    private var lastPartial = ""
+
+    static func join(_ a: String, _ b: String) -> String {
+        let a = a.trimmingCharacters(in: .whitespaces), b = b.trimmingCharacters(in: .whitespaces)
+        if a.isEmpty { return b }
+        if b.isEmpty { return a }
+        return a + " " + b
+    }
+
+    /// The recognizer ended a segment while the user may still be talking: start a new one, keep the text.
+    private func continueCommand() {
+        guard isListening else { return }
+        committedText = transcribedText
+        lastPartial = ""
+        endRecognition()
+        beginRecognition(wake: false)
+        resetSilenceTimer()
     }
 
     private func resetSilenceTimer() {
